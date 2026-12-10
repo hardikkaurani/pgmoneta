@@ -341,20 +341,37 @@ pgmoneta_extract_error_fields(char type, struct message* msg, char** extracted)
 
    while (result == NULL && offset < msg->length)
    {
-      char t = (char)pgmoneta_read_byte(msg->data + offset);
+      char t = (char)pgmoneta_read_byte((char*)msg->data + offset);
 
       if (t == '\0')
       {
          return 1;
       }
 
-      size_t field_len = strlen(msg->data + offset + 1) + 1;
+      if (offset + 1 >= msg->length)
+      {
+         return 1;
+      }
+
+      const char* field = (const char*)msg->data + offset + 1;
+      size_t rem = (size_t)(msg->length - (offset + 1));
+      const char* nul = memchr(field, '\0', rem);
+
+      if (nul == NULL)
+      {
+         return 1;
+      }
+
+      size_t field_len = (size_t)(nul - field) + 1;
 
       if (type == t)
       {
          result = (char*)malloc(field_len);
-         memset(result, 0, field_len);
-         strcpy(result, msg->data + offset + 1);
+         if (result == NULL)
+         {
+            return 1;
+         }
+         memcpy(result, field, field_len);
 
          *extracted = result;
 
@@ -362,8 +379,7 @@ pgmoneta_extract_error_fields(char type, struct message* msg, char** extracted)
       }
       else
       {
-         offset += 1;
-         offset += strlen(msg->data + offset) + 1;
+         offset += 1 + (ssize_t)field_len;
       }
    }
 
