@@ -1036,9 +1036,10 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
    decoded->block_size = block_size;
    decoded->max_block_id = -1;
 
-   //read id
+   // read id
    uint32_t remaining = 0;
-   uint32_t datatotal = 0;
+   uint64_t datatotal = 0;
+   bool has_main_data = false;
    char* ptr = NULL;
    struct rel_file_locator* rlocator = NULL;
    uint8_t block_id;
@@ -1046,7 +1047,7 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
    remaining = record->xl_tot_len - SIZE_OF_XLOG_RECORD;
    ptr = buffer;
 
-   while (remaining > datatotal)
+   while ((uint64_t)remaining > datatotal)
    {
       COPY_HEADER_FIELD(&block_id, sizeof(uint8_t));
 
@@ -1054,6 +1055,11 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
       {
          /* xlog_record_data_header_short */
          uint8_t main_data_len;
+         if (has_main_data)
+         {
+            goto err;
+         }
+         has_main_data = true;
          COPY_HEADER_FIELD(&main_data_len, sizeof(uint8_t));
          decoded->main_data_len = main_data_len;
          datatotal += main_data_len;
@@ -1062,6 +1068,11 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
       {
          /* xlog_record_data_header_long */
          uint32_t main_data_len;
+         if (has_main_data)
+         {
+            goto err;
+         }
+         has_main_data = true;
          COPY_HEADER_FIELD(&main_data_len, sizeof(uint32_t));
          decoded->main_data_len = main_data_len;
          datatotal += main_data_len;
@@ -1095,6 +1106,8 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
          blk = &decoded->blocks[block_id];
          blk->in_use = true;
          blk->apply_image = false;
+         blk->bkp_image = NULL;
+         blk->data = NULL;
 
          COPY_HEADER_FIELD(&fork_flags, sizeof(uint8_t));
          blk->forknum = fork_flags & BKPBLOCK_FORK_MASK;
@@ -1138,6 +1151,10 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
             }
             else
             {
+               if (blk->bimg_len > block_size)
+               {
+                  goto err;
+               }
                blk->hole_length = block_size - blk->bimg_len;
             }
             datatotal += blk->bimg_len;
@@ -1219,7 +1236,7 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
          goto err;
       }
    }
-   if (remaining != datatotal)
+   if ((uint64_t)remaining != datatotal)
    {
       goto shortdata_err;
    }
@@ -1238,13 +1255,24 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
       if (blk->has_image)
       {
          /* no need to align image */
-         blk->bkp_image = malloc(blk->bimg_len);
-         memcpy(blk->bkp_image, ptr, blk->bimg_len);
-         ptr += blk->bimg_len;
+         if (blk->bimg_len > 0)
+         {
+            blk->bkp_image = malloc(blk->bimg_len);
+            if (blk->bkp_image == NULL)
+            {
+               goto shortdata_err;
+            }
+            memcpy(blk->bkp_image, ptr, blk->bimg_len);
+            ptr += blk->bimg_len;
+         }
       }
       if (blk->has_data)
       {
          blk->data = malloc(blk->data_len);
+         if (blk->data == NULL)
+         {
+            goto shortdata_err;
+         }
          memcpy(blk->data, ptr, blk->data_len);
          ptr += blk->data_len;
       }
@@ -1295,9 +1323,19 @@ decode_xlog_record(char* buffer, struct decoded_xlog_record* decoded, struct xlo
 
 shortdata_err:
    pgmoneta_log_fatal("shortdata error");
-   return 1;
-
 err:
+   for (int i = 0; i <= decoded->max_block_id && i <= XLR_MAX_BLOCK_ID; i++)
+   {
+      if (decoded->blocks[i].in_use)
+      {
+         free(decoded->blocks[i].bkp_image);
+         decoded->blocks[i].bkp_image = NULL;
+         free(decoded->blocks[i].data);
+         decoded->blocks[i].data = NULL;
+      }
+   }
+   free(decoded->main_data);
+   decoded->main_data = NULL;
    return 1;
 }
 
