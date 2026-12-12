@@ -1,4 +1,4 @@
-﻿/*
+/*
  * Copyright (C) 2026 The pgmoneta community
  *
  * Redistribution and use in source and binary forms, with or without modification,
@@ -341,7 +341,7 @@ pgmoneta_extract_error_fields(char type, struct message* msg, char** extracted)
 
    while (result == NULL && offset < msg->length)
    {
-      char t = (char)pgmoneta_read_byte((char*)msg->data + offset);
+      char t = (char)pgmoneta_read_byte(msg->data + offset);
 
       if (t == '\0')
       {
